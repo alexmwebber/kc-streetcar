@@ -24,13 +24,9 @@ import { sliceByChainage } from "../lib/routeGeometry.js";
 // 3. TIME-OF-DAY IS LOCAL. feed_timestamp is timestamptz; "rush hour" means
 //    America/Chicago. Comparing in UTC shifts every filter by 5-6 hours.
 //
-// Speed and occupancy are both returned from this one query, over the SAME rows.
-// That is deliberate: the page toggles between them, and the two are only
-// comparable if the population behind them is identical - same dedup, same layover
-// exclusion, same filters. It also means the toggle needs no refetch. The one
-// asymmetry is the speed cap, which drops GPS artifacts for reasons that have
-// nothing to do with occupancy; it is kept anyway (it costs well under 1% of rows)
-// rather than letting the two metrics silently diverge in denominator.
+// Speed only. Occupancy used to ride along on these same rows, but per-fix
+// averaging is the wrong tool for it - occupancy only changes at stops, so it is
+// aggregated per trip per stop-to-stop segment instead (occupancySegmentRepository).
 
 /** Speed above which a fix is a GPS artifact rather than a streetcar. Measured
  *  p99.9 is 22 m/s; the observed max of 30.77 m/s (68.8 mph) is impossible here. */
@@ -59,7 +55,7 @@ WITH raw AS MATERIALIZED (
   -- row). ORDER BY must lead with the DISTINCT ON keys; id breaks ties.
   -- Window is PADDED past the request and deliberately unfiltered - see note 1.
   SELECT DISTINCT ON (vehicle_id, feed_timestamp)
-         id, vehicle_id, feed_timestamp, direction_id, speed_mps, occupancy_percentage,
+         id, vehicle_id, feed_timestamp, direction_id, speed_mps,
          dist_along_route_m, route_offset_m, route_path_idx
     FROM vehicle_positions
    WHERE feed_timestamp >= $1::timestamptz - interval '15 minutes'
@@ -91,8 +87,7 @@ kept AS (
   SELECT route_path_idx AS path,
          floor(dist_along_route_m / $3::int)::int AS bin,
          direction_id,
-         speed_mps,
-         occupancy_percentage
+         speed_mps
     FROM spans
    -- Terminal layovers out; normal stop dwell and signals stay in.
    WHERE NOT (speed_mps < ${STOPPED_MPS} AND run_span > interval '${LAYOVER_THRESHOLD}')
@@ -120,9 +115,7 @@ SELECT path,
        count(*)::int                                          AS n,
        avg(speed_mps)                                         AS mean_mps,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY speed_mps) AS median_mps,
-       avg((speed_mps < ${STOPPED_MPS})::int)                 AS stopped_share,
-       avg(occupancy_percentage)                              AS mean_occupancy,
-       percentile_cont(0.5) WITHIN GROUP (ORDER BY occupancy_percentage) AS median_occupancy
+       avg((speed_mps < ${STOPPED_MPS})::int)                 AS stopped_share
   FROM kept
  GROUP BY path, bin, direction
 HAVING count(*) >= $7::int
@@ -151,11 +144,6 @@ export interface SpeedBin {
   meanMps: number;
   medianMps: number;
   stoppedShare: number;
-  /** GTFS-RT occupancy: percentage of SEATS occupied, so it legitimately exceeds
-   *  100 when people are standing (observed max 150). Any scale over this has to
-   *  allow for that rather than assuming 0-100. */
-  meanOccupancy: number;
-  medianOccupancy: number;
 }
 
 export const SPEED_CAP = SPEED_CAP_MPS;
@@ -193,8 +181,6 @@ export async function getSpeedProfile(params: SpeedProfileParams): Promise<Speed
         meanMps: Number(row.mean_mps),
         medianMps: Number(row.median_mps),
         stoppedShare: Number(row.stopped_share),
-        meanOccupancy: Number(row.mean_occupancy),
-        medianOccupancy: Number(row.median_occupancy),
       };
     });
   } catch (err) {

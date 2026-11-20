@@ -203,6 +203,24 @@ export function sliceByChainage(pathIdx: number, fromM: number, toM: number): La
   return coords;
 }
 
+export interface RouteStop {
+  name: string;
+  stopIds: string[];
+  /** Chainage of the stop on each path, indexed like `paths`. Outside the River
+   *  Market loop the two agree to within ~1 m; inside it, a stop on one leg
+   *  projects onto the nearest point of the other leg. */
+  chainageByPathM: number[];
+}
+
+/** Every stop, located on every path - for segmenting by stop rather than by bin. */
+export const ROUTE_STOPS: RouteStop[] = stops.map((stop) => ({
+  name: stop.name,
+  stopIds: stop.stopIds,
+  chainageByPathM: PATHS.map(
+    (segments) => locateOnPath(segments, stop.lon * M_PER_DEG_LON, stop.lat * M_PER_DEG_LAT).distAlongM,
+  ),
+}));
+
 /** Stop positions on the canonical path, for the profile chart's x-axis. */
 export const STOP_CHAINAGE: { name: string; distM: number }[] = stops
   .map((stop) => ({

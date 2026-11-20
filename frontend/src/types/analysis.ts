@@ -18,10 +18,42 @@ export interface SpeedBin {
   medianMps: number;
   /** Fraction of samples where the vehicle was stationary. */
   stoppedShare: number;
+}
+
+/** Average load on one stop-to-stop segment in one direction. Each trip counts
+ *  once, read just before the car reaches the next stop. */
+export interface OccupancySegment {
+  /** GTFS direction_id: 0 toward Riverfront, 1 toward UMKC. */
+  direction: number;
+  /** 1-based position along the direction's stops, north to south. */
+  segment: number;
+  /** In travel order. */
+  fromStop: string;
+  toStop: string;
+  /** The same stops north-first; equal across directions on a shared stretch. */
+  northStop: string;
+  southStop: string;
+  path: number;
+  coords: [number, number][];
+  /** North and south ends on the canonical alignment. */
+  startM: number;
+  endM: number;
+  /** Trips with a reading on this segment. */
+  n: number;
   /** GTFS-RT occupancy: percentage of SEATS occupied, so it legitimately exceeds
    *  100 when riders are standing. */
   meanOccupancy: number;
   medianOccupancy: number;
+}
+
+export interface OccupancyProfile {
+  routeLengthM: number;
+  /** Minimum trips per segment. */
+  minSamples: number;
+  computedAt: string;
+  stops: { name: string; distM: number }[];
+  filters: SpeedProfile["filters"];
+  segments: OccupancySegment[];
 }
 
 export interface SpeedProfile {
@@ -83,3 +115,5 @@ export interface RunTimes {
 }
 
 export type RunTimeQuery = Omit<SpeedProfileQuery, "binMeters">;
+
+export type OccupancyQuery = RunTimeQuery;

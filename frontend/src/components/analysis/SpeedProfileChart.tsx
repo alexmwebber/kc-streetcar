@@ -1,17 +1,18 @@
 import { useMemo, useRef, useState } from "react";
 import { METRICS, type Metric } from "../../lib/metrics.js";
 import { SERIES_COLORS } from "../../lib/seriesColors.js";
+import { seriesByDirection, spanAt, type Span } from "../../lib/spans.js";
 import { DIRECTION_LABELS } from "../../lib/tripDirection.js";
 import type { Theme } from "../../lib/useTheme.js";
-import type { SpeedProfile } from "../../types/analysis.js";
 
 // Hand-rolled SVG rather than a charting library: this is one step line with fixed
 // domains and two series, which is ~200 lines here against 90-130 KB gzipped and a
 // foreign event model for the shared hover with the map. PollProgress already draws
 // its ring this way, so the idiom is not new to this codebase.
 //
-// A STEP line, not a smooth one: each bin is an interval average, and interpolating
-// between bin midpoints would draw speeds that were never measured.
+// A STEP line, not a smooth one: each span (a speed bin or an occupancy segment) is
+// an interval average, and interpolating between midpoints would draw values that
+// were never measured.
 
 const WIDTH = 1000;
 // Bottom padding carries the rotated stop names; the plot itself is HEIGHT - PAD.
@@ -21,21 +22,23 @@ const PLOT_W = WIDTH - PAD.left - PAD.right;
 const PLOT_H = HEIGHT - PAD.top - PAD.bottom;
 
 interface SpeedProfileChartProps {
-  profile: SpeedProfile;
+  /** The active measure's spans, per direction. */
+  spans: Span[];
+  stops: { name: string; distM: number }[];
+  routeLengthM: number;
+  /** Only used for the subtitle when the measure is binned. */
+  binMeters: number;
   theme: Theme;
   hoveredChainageM: number | null;
   onHoverChainage: (m: number | null) => void;
   metric: Metric;
 }
 
-interface Point {
-  chainageM: number;
-  value: number;
-  n: number;
-}
-
 export default function SpeedProfileChart({
-  profile,
+  spans,
+  stops,
+  routeLengthM,
+  binMeters,
   theme,
   hoveredChainageM,
   onHoverChainage,
@@ -45,36 +48,14 @@ export default function SpeedProfileChart({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [pointerX, setPointerX] = useState<number | null>(null);
 
-  const routeLength = profile.routeLengthM;
+  const routeLength = routeLengthM;
   const x = (m: number) => PAD.left + (m / routeLength) * PLOT_W;
   const y = (v: number) => PAD.top + PLOT_H - (Math.min(v, def.axisMax) / def.axisMax) * PLOT_H;
 
-  // Bins carry a `path`, and around the River Market loop the same chainage can have
-  // a bin on each alignment. The map draws those separately (they are different
-  // streets); the chart has one x-axis, so merge them by sample-weighted mean.
-  const series = useMemo(() => {
-    const byDirection = new Map<number, Map<number, { sum: number; n: number }>>();
-    for (const bin of profile.bins) {
-      let byBin = byDirection.get(bin.direction);
-      if (!byBin) byDirection.set(bin.direction, (byBin = new Map()));
-      const acc = byBin.get(bin.bin) ?? { sum: 0, n: 0 };
-      acc.sum += def.value(bin) * bin.n;
-      acc.n += bin.n;
-      byBin.set(bin.bin, acc);
-    }
-    return [...byDirection.entries()]
-      .map(([direction, byBin]) => ({
-        direction,
-        points: [...byBin.entries()]
-          .map(([bin, acc]): Point => ({
-            chainageM: bin * profile.binMeters + profile.binMeters / 2,
-            value: acc.sum / acc.n,
-            n: acc.n,
-          }))
-          .sort((a, b) => a.chainageM - b.chainageM),
-      }))
-      .sort((a, b) => a.direction - b.direction);
-  }, [profile, def]);
+  // Around the River Market loop the same position can have a span on each
+  // alignment. The map draws those separately (they are different streets); the
+  // chart has one x-axis, so seriesByDirection merges them by sample-weighted mean.
+  const series = useMemo(() => seriesByDirection(spans), [spans]);
 
   // Which stops get a name. Rotated labels still need horizontal room, so walk the
   // stops in order and keep one only when it has cleared MIN_LABEL_GAP from the
@@ -89,8 +70,8 @@ export default function SpeedProfileChart({
     const kept: { name: string; shortName: string; distM: number }[] = [];
     let lastX = -Infinity;
 
-    for (const stop of [...profile.stops].sort((a, b) => a.distM - b.distM)) {
-      const sx = PAD.left + (stop.distM / profile.routeLengthM) * PLOT_W;
+    for (const stop of [...stops].sort((a, b) => a.distM - b.distM)) {
+      const sx = PAD.left + (stop.distM / routeLengthM) * PLOT_W;
       if (sx - lastX < MIN_LABEL_GAP) continue;
       kept.push({
         ...stop,
@@ -101,20 +82,19 @@ export default function SpeedProfileChart({
       lastX = sx;
     }
     return kept;
-  }, [profile]);
+  }, [stops, routeLengthM]);
 
-  // Step path: hold each bin's value across its full width, then jump.
-  const stepPath = (points: Point[]): string => {
-    const half = profile.binMeters / 2;
+  // Step path: hold each span's value across its full width, then jump.
+  const stepPath = (points: Span[]): string => {
     let d = "";
     for (const [i, p] of points.entries()) {
-      const left = x(p.chainageM - half);
-      const right = x(p.chainageM + half);
+      const left = x(p.startM);
+      const right = x(p.endM);
       const py = y(p.value);
       const prev = points[i - 1];
-      // Only connect when bins are adjacent; a gap in coverage stays a gap rather
+      // Only connect when spans are adjacent; a gap in coverage stays a gap rather
       // than being bridged by a line nobody measured.
-      const contiguous = prev && Math.abs(p.chainageM - prev.chainageM - profile.binMeters) < 1;
+      const contiguous = prev && Math.abs(p.startM - prev.endM) < 1;
       d += `${contiguous ? "L" : "M"}${left.toFixed(1)},${py.toFixed(1)}L${right.toFixed(1)},${py.toFixed(1)}`;
     }
     return d;
@@ -145,18 +125,7 @@ export default function SpeedProfileChart({
   const readout =
     activeChainage === null
       ? null
-      : series.map(({ direction, points }) => {
-          let best: Point | null = null;
-          for (const p of points) {
-            if (
-              Math.abs(p.chainageM - activeChainage) <= profile.binMeters / 2 &&
-              (!best || Math.abs(p.chainageM - activeChainage) < Math.abs(best.chainageM - activeChainage))
-            ) {
-              best = p;
-            }
-          }
-          return { direction, point: best };
-        });
+      : series.map(({ direction, points }) => ({ direction, point: spanAt(points, activeChainage) ?? null }));
 
   const crosshairX = pointerX ?? (activeChainage !== null ? x(activeChainage) : null);
 
@@ -165,7 +134,7 @@ export default function SpeedProfileChart({
       <figcaption className="chart-title">
         {def.title}
         <span className="chart-subtitle">
-          north (Riverfront) to south (UMKC) &middot; {profile.binMeters} m bins
+          north (Riverfront) to south (UMKC) &middot; {def.resolution(binMeters)}
         </span>
       </figcaption>
 
@@ -187,7 +156,7 @@ export default function SpeedProfileChart({
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         className="chart-svg"
         role="img"
-        aria-label="Average streetcar speed by distance along the route, one line per direction"
+        aria-label={`${def.title} by distance along the route, one line per direction`}
         onPointerMove={handleMove}
         onPointerLeave={clearHover}
       >
@@ -207,7 +176,7 @@ export default function SpeedProfileChart({
         {/* A faint rule at every stop, running the height of the plot. This is the
             point of the chart: the troughs should line up with the stops, and
             without the rules you have to take that on trust. */}
-        {profile.stops.map((stop) => (
+        {stops.map((stop) => (
           <line
             key={`rule-${stop.name}`}
             x1={x(stop.distM)}
@@ -279,7 +248,10 @@ export default function SpeedProfileChart({
                 {DIRECTION_LABELS[direction]}:{" "}
                 {point ? (
                   <strong>
-                    {def.format(point.value)} <span className="tooltip-muted">n={point.n}</span>
+                    {def.format(point.value)}{" "}
+                    <span className="tooltip-muted">
+                      {point.n.toLocaleString()} {def.sampleUnit[point.n === 1 ? 0 : 1]}
+                    </span>
                   </strong>
                 ) : (
                   <span className="tooltip-muted">no data</span>

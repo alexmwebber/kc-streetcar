@@ -46,8 +46,8 @@ export default function SpeedFilters({ value, onChange, disabled, metric, onMetr
     <div className="filter-bar">
       {/* Measure comes first: it changes what every view below is showing, so it
           belongs at the head of the row that scopes them. It is not a filter -
-          both measures come back in the same response over the same rows, so
-          switching repaints without refetching. */}
+          both measures are loaded up front, so switching repaints without
+          refetching. */}
       <fieldset className="filter-group">
         <legend className="filter-label">Measure</legend>
         <div className="segmented">
@@ -127,7 +127,13 @@ export default function SpeedFilters({ value, onChange, disabled, metric, onMetr
         </div>
       </fieldset>
 
-      <fieldset className="filter-group" disabled={disabled}>
+      {/* Bin size only applies to speed; occupancy is always per stop-to-stop
+          segment. Disabled rather than hidden so the row doesn't reflow on toggle. */}
+      <fieldset
+        className="filter-group"
+        disabled={disabled || metric === "occupancy"}
+        title={metric === "occupancy" ? "Occupancy is measured per stop-to-stop segment" : undefined}
+      >
         <legend className="filter-label">Detail</legend>
         <div className="segmented">
           {BIN_SIZES.map((size) => (

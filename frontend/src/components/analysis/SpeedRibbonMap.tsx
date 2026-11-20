@@ -2,8 +2,9 @@ import type { Map as LeafletMap } from "leaflet";
 import { Fragment, useEffect, useMemo, useRef } from "react";
 import { MapContainer, Polyline, TileLayer, Tooltip } from "react-leaflet";
 import { METRICS, casingColor, metricColor, type Metric } from "../../lib/metrics.js";
+import { mergeStretches, type Span } from "../../lib/spans.js";
+import { DIRECTION_LABELS } from "../../lib/tripDirection.js";
 import type { Theme } from "../../lib/useTheme.js";
-import type { SpeedBin, SpeedProfile } from "../../types/analysis.js";
 
 // This map is deliberately its own component with its own MapContainer, basemap and
 // interactions - it shares only the route's real-world geometry with the live
@@ -25,8 +26,12 @@ const TILES = {
 const ATTRIBUTION = "Tiles &copy; Esri";
 
 interface SpeedRibbonMapProps {
-  profile: SpeedProfile;
+  /** The active measure's spans, per direction. Merged onto one ribbon per
+   *  physical stretch here (see mergeStretches); the chart keeps the directions
+   *  apart, which is where the comparison belongs. */
+  spans: Span[];
   theme: Theme;
+  /** A span's `stretchKey`. */
   hoveredKey: string | null;
   onHover: (key: string | null) => void;
   /** Whether the map is currently blown up to fill the viewport. Only used to
@@ -35,61 +40,7 @@ interface SpeedRibbonMapProps {
   metric: Metric;
 }
 
-/** Key for a physical stretch of track, ignoring direction. */
-export function stretchKey(bin: Pick<SpeedBin, "path" | "bin">): string {
-  return `${bin.path}|${bin.bin}`;
-}
-
-/** A merged stretch keeps the shape of a bin so metric definitions, which read
- *  `meanMps` / `meanOccupancy` off a bin, work on it unchanged. */
-type Stretch = SpeedBin & { key: string; directions: number[] };
-
-/**
- * Collapse the per-direction bins onto one ribbon per physical stretch.
- *
- * Both directions run on the same street (for the most part).
- * Merging by sample-weighted mean
- * gives each stretch a single honest value. When the filter selects one direction
- * there is only one bin per stretch and this is a no-op; the chart always keeps the
- * directions apart, which is where the comparison belongs.
- */
-function toStretches(bins: SpeedBin[]): Stretch[] {
-  // Every averaged field is accumulated sample-weighted, so merging two directions
-  // gives the same answer as if the query had not split them.
-  const WEIGHTED = ["meanMps", "medianMps", "stoppedShare", "meanOccupancy", "medianOccupancy"] as const;
-
-  const merged = new Map<string, { stretch: Stretch; sums: Record<string, number> }>();
-
-  for (const bin of bins) {
-    const key = stretchKey(bin);
-    const existing = merged.get(key);
-    if (existing) {
-      for (const field of WEIGHTED) existing.sums[field] += bin[field] * bin.n;
-      existing.stretch.n += bin.n;
-      existing.stretch.directions.push(bin.direction);
-    } else {
-      const sums: Record<string, number> = {};
-      for (const field of WEIGHTED) sums[field] = bin[field] * bin.n;
-      merged.set(key, { stretch: { ...bin, key, directions: [bin.direction] }, sums });
-    }
-  }
-
-  return [...merged.values()].map(({ stretch, sums }) => {
-    const out = { ...stretch };
-    for (const field of WEIGHTED) out[field] = sums[field] / stretch.n;
-    return out;
-  });
-}
-
-function nearestStop(profile: SpeedProfile, distM: number): string {
-  let best = profile.stops[0];
-  for (const stop of profile.stops) {
-    if (Math.abs(stop.distM - distM) < Math.abs(best.distM - distM)) best = stop;
-  }
-  return best.name;
-}
-
-export default function SpeedRibbonMap({ profile, theme, hoveredKey, onHover, expanded, metric }: SpeedRibbonMapProps) {
+export default function SpeedRibbonMap({ spans, theme, hoveredKey, onHover, expanded, metric }: SpeedRibbonMapProps) {
   const mapRef = useRef<LeafletMap | null>(null);
 
   const bounds: [[number, number], [number, number]] = [
@@ -116,7 +67,7 @@ export default function SpeedRibbonMap({ profile, theme, hoveredKey, onHover, ex
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded]);
 
-  const stretches = useMemo(() => toStretches(profile.bins), [profile]);
+  const stretches = useMemo(() => mergeStretches(spans), [spans]);
 
   return (
     <MapContainer
@@ -138,7 +89,7 @@ export default function SpeedRibbonMap({ profile, theme, hoveredKey, onHover, ex
       {stretches.map((stretch) => {
         const isHovered = hoveredKey === stretch.key;
         const def = METRICS[metric];
-        const color = metricColor(metric, def.value(stretch), theme);
+        const color = metricColor(metric, stretch.value, theme);
         const bothWays = stretch.directions.length > 1;
 
         return (
@@ -174,18 +125,13 @@ export default function SpeedRibbonMap({ profile, theme, hoveredKey, onHover, ex
               <Tooltip sticky className="ribbon-tooltip">
                 {/* Value leads, label follows - the reader already has the place
                     and wants the number. */}
-                <strong>{def.format(def.value(stretch))}</strong>
+                <strong>{def.format(stretch.value)}</strong>
                 <br />
-                {(stretch.chainageM / 1000).toFixed(2)} km &middot; near {nearestStop(profile, stretch.chainageM)}
+                {stretch.place}
                 <br />
                 <span className="tooltip-muted">
-                  {bothWays ? "both directions" : stretch.directions[0] === 1 ? "toward UMKC" : "toward Riverfront"}{" "}
-                  &middot; n={stretch.n} &middot;{" "}
-                  {/* The other measure rides along as context, so switching isn't
-                      the only way to see it. */}
-                  {metric === "speed"
-                    ? `${Math.round(stretch.meanOccupancy)}% full`
-                    : `${METRICS.speed.format(METRICS.speed.value(stretch))}`}
+                  {bothWays ? "both directions" : DIRECTION_LABELS[stretch.directions[0]].toLowerCase()} &middot;{" "}
+                  {stretch.n.toLocaleString()} {def.sampleUnit[stretch.n === 1 ? 0 : 1]}
                 </span>
               </Tooltip>
             </Polyline>

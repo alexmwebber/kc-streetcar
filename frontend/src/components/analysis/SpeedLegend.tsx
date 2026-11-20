@@ -29,7 +29,7 @@ export default function SpeedLegend({ theme, binMeters, metric }: SpeedLegendPro
       {/* The exclusions are real analytical choices, not implementation details -
           say them on the page rather than burying them in a commit message. */}
       <p className="legend-note">
-        Averaged over {binMeters} m stretches. {def.note}
+        {def.basis(binMeters)} {def.note}
       </p>
     </div>
   );

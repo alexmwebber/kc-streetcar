@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import { fetchCoverage, fetchRunTimes, fetchSpeedProfile } from "../api/analysis.js";
+import { fetchCoverage, fetchOccupancy, fetchRunTimes, fetchSpeedProfile } from "../api/analysis.js";
 import RunTimeHistogram from "../components/analysis/RunTimeHistogram.js";
 import SpeedFilters, { type FilterState } from "../components/analysis/SpeedFilters.js";
 import SpeedLegend from "../components/analysis/SpeedLegend.js";
 import SpeedProfileChart from "../components/analysis/SpeedProfileChart.js";
-import SpeedRibbonMap, { stretchKey } from "../components/analysis/SpeedRibbonMap.js";
+import SpeedRibbonMap from "../components/analysis/SpeedRibbonMap.js";
 import SpeedTable from "../components/analysis/SpeedTable.js";
 import { METRICS, type Metric } from "../lib/metrics.js";
+import { occupancySpans, spanAt, speedSpans } from "../lib/spans.js";
 import type { Theme } from "../lib/useTheme.js";
-import type { Coverage, RunTimes, SpeedProfile } from "../types/analysis.js";
+import type { Coverage, OccupancyProfile, RunTimes, SpeedProfile } from "../types/analysis.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -35,6 +36,8 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
   const [mapExpanded, setMapExpanded] = useState(false);
   const [metric, setMetric] = useState<Metric>("speed");
   const [runTimes, setRunTimes] = useState<RunTimes | null>(null);
+  const [occupancy, setOccupancy] = useState<OccupancyProfile | null>(null);
+  const [occupancyError, setOccupancyError] = useState<string | null>(null);
 
   // Escape closes the expanded map, which is what anything covering the viewport
   // should do. Bound only while expanded so it can't swallow Escape elsewhere.
@@ -102,33 +105,59 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
     return () => controller.abort();
   }, [days, direction, todFrom, todTo]);
 
-  // Hovering either view highlights the other. The map keys on an exact bin; the
-  // chart only knows an x position, so map that back to whichever bins cover it.
+  // Occupancy is its own request too: it's per stop-to-stop segment, so the bin
+  // size doesn't apply. Loaded regardless of the active measure so the toggle is
+  // instant.
+  useEffect(() => {
+    const controller = new AbortController();
+    const to = new Date();
+    const from = days === null ? new Date(to.getTime() - 399 * DAY_MS) : new Date(to.getTime() - days * DAY_MS);
+
+    fetchOccupancy({ from, to, direction, todFrom, todTo }, controller.signal)
+      .then((next) => {
+        setOccupancy(next);
+        setOccupancyError(null);
+      })
+      .catch((err: Error) => {
+        if (err.name === "AbortError") return;
+        setOccupancyError(err.message);
+      });
+
+    return () => controller.abort();
+  }, [days, direction, todFrom, todTo]);
+
+  // The active measure, as spans the map, chart and stats all draw the same way.
+  // Null while occupancy is still loading.
+  const spans = useMemo(() => {
+    if (metric === "speed") return profile ? speedSpans(profile) : null;
+    return occupancy ? occupancySpans(occupancy) : null;
+  }, [metric, profile, occupancy]);
+
+  // Hovering either view highlights the other. The map keys on a physical stretch;
+  // the chart only knows an x position, so map that back to the span covering it.
   const hoveredFromChart = useMemo(() => {
-    if (hoveredChainageM === null || !profile) return null;
-    const half = profile.binMeters / 2;
-    const hit = profile.bins.find((b) => Math.abs(b.chainageM - hoveredChainageM) <= half);
-    return hit ? stretchKey(hit) : null;
-  }, [hoveredChainageM, profile]);
+    if (hoveredChainageM === null || !spans) return null;
+    return spanAt(spans, hoveredChainageM)?.stretchKey ?? null;
+  }, [hoveredChainageM, spans]);
 
   const activeMapKey = hoveredKey ?? hoveredFromChart;
 
   const activeChainage = useMemo(() => {
     if (hoveredChainageM !== null) return hoveredChainageM;
-    if (!hoveredKey || !profile) return null;
-    return profile.bins.find((b) => stretchKey(b) === hoveredKey)?.chainageM ?? null;
-  }, [hoveredChainageM, hoveredKey, profile]);
+    if (!hoveredKey || !spans) return null;
+    const hit = spans.find((s) => s.stretchKey === hoveredKey);
+    return hit ? (hit.startM + hit.endM) / 2 : null;
+  }, [hoveredChainageM, hoveredKey, spans]);
 
   const stats = useMemo(() => {
-    if (!profile || profile.bins.length === 0) return null;
-    const def = METRICS[metric];
+    if (!spans || spans.length === 0) return null;
     // Sample-weighted, so this is the average over the whole line rather than an
-    // average of per-bin averages (which would over-weight sparse bins).
-    const totalN = profile.bins.reduce((sum, b) => sum + b.n, 0);
-    const overall = profile.bins.reduce((sum, b) => sum + def.value(b) * b.n, 0) / totalN;
-    const sorted = [...profile.bins].sort((a, b) => def.value(a) - def.value(b));
+    // average of per-span averages (which would over-weight sparse spans).
+    const totalN = spans.reduce((sum, s) => sum + s.n, 0);
+    const overall = spans.reduce((sum, s) => sum + s.value * s.n, 0) / totalN;
+    const sorted = [...spans].sort((a, b) => a.value - b.value);
     return { overall, low: sorted[0], high: sorted[sorted.length - 1], totalN };
-  }, [profile, metric]);
+  }, [spans]);
 
   const backfillPending = coverage !== null && coverage.locatedRowCount < coverage.rowCount;
 
@@ -169,6 +198,10 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
       />
 
       {error && <p className="analysis-error">{error}</p>}
+      {metric === "occupancy" && occupancyError && <p className="analysis-error">{occupancyError}</p>}
+      {metric === "occupancy" && !occupancy && !occupancyError && profile && (
+        <p className="analysis-sub">Loading occupancy&hellip;</p>
+      )}
 
       {/* Hold the previous render at reduced opacity while refetching - no skeleton,
           no layout jump. */}
@@ -181,7 +214,7 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
             <div className={mapExpanded ? "map-column map-column-expanded" : "map-column"}>
               <div className="ribbon-wrap">
                 <SpeedRibbonMap
-                  profile={profile}
+                  spans={spans ?? []}
                   theme={theme}
                   hoveredKey={activeMapKey}
                   onHover={setHoveredKey}
@@ -220,7 +253,10 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
             </div>
             <div className="chart-column">
               <SpeedProfileChart
-                profile={profile}
+                spans={spans ?? []}
+                stops={profile.stops}
+                routeLengthM={profile.routeLengthM}
+                binMeters={profile.binMeters}
                 theme={theme}
                 hoveredChainageM={activeChainage}
                 onHoverChainage={setHoveredChainageM}
@@ -234,23 +270,23 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
                   </div>
                   <div className="stat-tile">
                     <span className="stat-label">{METRICS[metric].lowLabel}</span>
-                    <span className="stat-value">{METRICS[metric].format(METRICS[metric].value(stats.low))}</span>
-                    <span className="stat-note">at {(stats.low.chainageM / 1000).toFixed(1)} km</span>
+                    <span className="stat-value">{METRICS[metric].format(stats.low.value)}</span>
+                    <span className="stat-note">{stats.low.place}</span>
                   </div>
                   <div className="stat-tile">
                     <span className="stat-label">{METRICS[metric].highLabel}</span>
-                    <span className="stat-value">{METRICS[metric].format(METRICS[metric].value(stats.high))}</span>
-                    <span className="stat-note">at {(stats.high.chainageM / 1000).toFixed(1)} km</span>
+                    <span className="stat-value">{METRICS[metric].format(stats.high.value)}</span>
+                    <span className="stat-note">{stats.high.place}</span>
                   </div>
                   <div className="stat-tile">
-                    <span className="stat-label">Samples</span>
+                    <span className="stat-label">{METRICS[metric].samplesLabel}</span>
                     <span className="stat-value">{stats.totalN.toLocaleString()}</span>
-                    <span className="stat-note">after excluding layover</span>
+                    <span className="stat-note">{METRICS[metric].samplesNote}</span>
                   </div>
                 </div>
               )}
               {runTimes && <RunTimeHistogram runTimes={runTimes} theme={theme} />}
-              <SpeedTable profile={profile} />
+              <SpeedTable metric={metric} profile={profile} occupancy={occupancy} />
             </div>
           </div>
         ) : (

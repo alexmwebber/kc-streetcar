@@ -40,7 +40,11 @@ export default function About() {
           </h2>
           <p>
             Shows the average speed (or occupancy) of streetcars along the route. The speed and occupancy data comes from
-            the stored data returned by the Swiftly feed, dating back to 9/11/2026. Two kinds of data points are removed:
+            the stored data returned by the Swiftly feed, dating back to 9/11/2026.
+          </p>
+          <p>
+            Speed is averaged over short stretches of track, from every position report. Two kinds of data points are
+            removed:
           </p>
           <ul className="about-list">
             <li>
@@ -51,6 +55,10 @@ export default function About() {
               <strong>Speed greater than 45 mph</strong> — GPS outliers.
             </li>
           </ul>
+          <p>
+            Occupancy is averaged per stretch between two stops, since riders can only get on or off at a stop. Each
+            trip counts once, using its load just before it reaches the next stop.
+          </p>
         </section>
 
         <section className="about-section">

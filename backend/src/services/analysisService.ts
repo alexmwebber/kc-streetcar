@@ -1,5 +1,6 @@
 import { CANONICAL_PATH, PATH_LENGTHS_M, STOP_CHAINAGE } from "../lib/routeGeometry.js";
 import { getCached, setCached } from "./analysisCache.js";
+import { getOccupancySegments, type OccupancyParams } from "./occupancySegmentRepository.js";
 import { getRunTimes, type RunTimeParams } from "./runTimeRepository.js";
 import { getSpeedProfile, SPEED_CAP } from "./speedAnalysisRepository.js";
 
@@ -101,6 +102,53 @@ export async function getProfilePayload(request: ProfileRequest): Promise<unknow
       direction: req.direction,
     },
     bins,
+  };
+
+  setCached(key, payload);
+  return payload;
+}
+
+export type OccupancyRequest = OccupancyParams;
+
+export function occupancyCacheKeyFor(req: OccupancyRequest): string {
+  return JSON.stringify([
+    "occupancy-by-segment",
+    req.from.toISOString(),
+    req.to.toISOString(),
+    req.direction,
+    req.todFrom,
+    req.todTo,
+    req.minSamples,
+  ]);
+}
+
+/** The occupancy view for the page's default filters, warmed alongside the profile. */
+export function defaultOccupancyRequest(): OccupancyRequest {
+  const { from, to, direction, todFrom, todTo, minSamples } = defaultProfileRequest();
+  return { from, to, direction, todFrom, todTo, minSamples };
+}
+
+export async function getOccupancyPayload(request: OccupancyRequest): Promise<unknown> {
+  const req = normalizeRequest(request);
+  const key = occupancyCacheKeyFor(req);
+
+  const cached = getCached(key);
+  if (cached) return cached;
+
+  const segments = await getOccupancySegments(req);
+  const payload = {
+    routeLengthM: PATH_LENGTHS_M[CANONICAL_PATH],
+    minSamples: req.minSamples,
+    stops: STOP_CHAINAGE,
+    computedAt: new Date().toISOString(),
+    filters: {
+      from: req.from.toISOString(),
+      to: req.to.toISOString(),
+      todFrom: req.todFrom,
+      todTo: req.todTo,
+      direction: req.direction,
+    },
+    segments,
   };
 
   setCached(key, payload);

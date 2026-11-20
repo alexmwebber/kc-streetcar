@@ -2,11 +2,13 @@
 
 How the `/analysis` page's speed and occupancy numbers are computed from stored vehicle positions.
 
+The two measures are aggregated differently, on purpose. Speed is averaged per fixed-length **distance bin** over every fix (sections 1–5). Occupancy is averaged per **stop-to-stop segment**, with one reading per trip (see [Occupancy per segment](#occupancy-per-segment)).
+
 ## Pipeline
 
 ```
-Swiftly feed ─> poller ─> buffer ─(flush)─> vehicle_positions ─> SQL aggregation ─> cache ─> GET /api/analysis/speed-by-distance ─> frontend merging
-                                  (chainage computed here)        (per path/bin/direction)
+Swiftly feed ─> poller ─> buffer ─(flush)─> vehicle_positions ─┬─> speed SQL (per path/bin/direction) ─────> cache ─> GET /api/analysis/speed-by-distance ──┬─> frontend merging
+                                  (chainage computed here)      └─> occupancy SQL (per trip, per segment) ─> cache ─> GET /api/analysis/occupancy-by-segment ─┘
 ```
 
 ## 1. Raw inputs
@@ -34,7 +36,7 @@ Projection uses a local equirectangular approximation centred on KC (sub-metre e
 
 ## 3. Aggregation query
 
-All of the computation happens in one SQL query in [speedAnalysisRepository.ts](../backend/src/services/speedAnalysisRepository.ts). Speed and occupancy are aggregated from the **same rows**, so the two metrics share a population and the page can switch between them without refetching.
+All of the speed computation happens in one SQL query in [speedAnalysisRepository.ts](../backend/src/services/speedAnalysisRepository.ts). (Occupancy used to be aggregated from these same rows; it now has its own query, described below.)
 
 ### Step 1: load and dedupe (`raw`)
 
@@ -84,12 +86,14 @@ The duration-only rule was kept.
 | `meanMps` | `avg(speed_mps)` | **The headline speed.** |
 | `medianMps` | `percentile_cont(0.5)` | Shown in the table only (per direction, unmerged). |
 | `stoppedShare` | `avg(speed < 0.5)` | Fraction of fixes where the vehicle was stopped. |
-| `meanOccupancy` | `avg(occupancy_percentage)` | **The headline occupancy.** |
-| `medianOccupancy` | `percentile_cont(0.5)` | Returned but not currently displayed. |
 
 Bins with `n < minSamples` (default 20) are removed with `HAVING`.
 
 **Why the mean and not the median:** fixes arrive at a fixed cadence, so a time-sampled mean of speed approximates distance ÷ time across the bin, which is the true average traversal speed. Slow stretches produce more samples, and that weighting is intended. A median would throw it away.
+
+Pooled over many trips, the same holds: trip *i* leaves about *Tᵢ/Δ* fixes averaging about *L/Tᵢ*, so the pooled mean is *N·L ÷ ΣTᵢ*, the bin length over the average travel time. Averaging one speed per trip instead would overstate speed (20 mph and 5 mph trips average 12.5 mph that way, but the real average is 8 mph).
+
+This depends on fixes arriving equally often whether the car is moving or stopped. Checked on production (2026-11-20, 30 days, ~1.1M fixes): the mean gap is 15.0 s moving and 15.1 s stopped in every period (weekday peak, off-peak, weekend), with the same p90 (20 s).
 
 ### Step 5: shape the response
 
@@ -110,10 +114,10 @@ The payload also includes the route length (path 1, the canonical x-axis), stop 
 
 ## 5. Frontend merging and display
 
-The API keeps bins split by direction and path. The frontend combines them in two places:
+The API keeps bins split by direction and path. The frontend turns both speed bins and occupancy segments into one shape, a **span** ([spans.ts](../frontend/src/lib/spans.ts)), so the map, chart, stat tiles and hover sync draw either measure the same way. It combines spans in two places:
 
-- **Map ribbon** ([SpeedRibbonMap.tsx](../frontend/src/components/analysis/SpeedRibbonMap.tsx)): when both directions are shown, bins with the same `(path, bin)` are merged into one stretch using an **`n`-weighted mean** of each averaged field.
-- **Profile chart** ([SpeedProfileChart.tsx](../frontend/src/components/analysis/SpeedProfileChart.tsx)): keeps one line per direction, and merges the two paths' bins at the same chainage (the loop) using an `n`-weighted mean.
+- **Map ribbon** ([SpeedRibbonMap.tsx](../frontend/src/components/analysis/SpeedRibbonMap.tsx)): when both directions are shown, spans over the same physical stretch (same `(path, bin)`, or the same pair of stops) are merged into one ribbon using an **`n`-weighted mean**. For speed, `n` is fixes; for occupancy, `n` is trips.
+- **Profile chart** ([SpeedProfileChart.tsx](../frontend/src/components/analysis/SpeedProfileChart.tsx)): keeps one line per direction, and merges spans at the same position on the two paths (speed bins in the loop) using an `n`-weighted mean.
 
 Colours come from fixed class breaks in [metrics.ts](../frontend/src/lib/metrics.ts), so a given colour means the same value under every filter:
 
@@ -122,41 +126,65 @@ Colours come from fixed class breaks in [metrics.ts](../frontend/src/lib/metrics
 | Speed | 6 / 12 / 18 / 24 mph |
 | Occupancy | 20 / 40 / 60 / 80 % (the top class also covers values over 100%) |
 
+## Occupancy per segment
+
+`GET /api/analysis/occupancy-by-segment` ([occupancySegmentRepository.ts](../backend/src/services/occupancySegmentRepository.ts)) returns the average load per **stop-to-stop segment** and direction, counting each trip once. It takes the same `from`, `to`, `direction`, `todFrom`, `todTo` and `minSamples` parameters as the speed endpoint, but no `bin`, and `minSamples` counts **trips** rather than fixes.
+
+### Why not per distance bin
+
+Occupancy used to be averaged per fix in each distance bin, like speed. That made the load appear to change between stops, where riders can't board or alight. Three things caused it:
+
+1. **Each bin averaged a different mix of trips.** With a 15 s poll, a moving car leaves a fix about every 150 m, so a given trip lands in only some of the 100 m bins between two stops.
+2. **Time weighting.** Slow trips leave more fixes, so they counted more, and how slow they were varies from bin to bin. That weighting is right for speed (see Step 4) but only adds noise for a load.
+3. **Direction mixing on the map.** Each direction's stopped fixes pile up at its own platform, so the share of each direction in a merged bin changed from bin to bin.
+
+### What the feed does
+
+Measured on production on 2026-11-20 (30 days, split into weekday peak 6–9 am and 3–6 pm Central, weekday off-peak, and weekend), comparing consecutive fixes on the same trip:
+
+| Pair of consecutive fixes | Share of occupancy changes |
+|---|---|
+| Departing (stopped → moving) | 65–66% |
+| Dwelling (stopped → stopped) | 26–29% |
+| Moving → moving | 6% |
+| Arriving (moving → stopped) | 1% |
+
+Of all changes, ~94% land at the stop or on the departing fix, ~5% exactly one poll later (21–35 s after the car last stood still), and ~0.6% later than that. The ≤20 s bucket is essentially empty, so a late update arrives on the second moving fix, not in between. None of this varies by period, so crowding doesn't change it.
+
+So occupancy only changes at stops, but the feed usually publishes the new count as the car pulls away, not while it dwells.
+
+### Method
+
+1. **Trip instances:** the same rule as the run-time histogram (a new instance on a `trip_id` or direction change, or a feed gap over 5 minutes).
+2. **Stops per direction:** every stop is served both ways except the one-way River Market loop. Toward UMKC (1) uses River Market (3rd St) and Delaware (4th) on path 1. Toward Riverfront (0) uses City Market (5th & Walnut) and River Market (Grand Ave) on path 0. This comes from the feed's `STOPPED_AT` stop ids per direction.
+3. **Segment:** each fix is placed between two of its direction's stops with `width_bucket()` on its chainage, using that direction's stop chainages measured along the path the fix matched. Fixes beyond the terminals drop out.
+4. **One reading per trip per segment:** the **last fix before the car reaches the next stop**, ignoring fixes within **75 m** of the next stop. Cars stop at platforms up to ~50 m either side of a stop's mapped point (near-side and far-side platforms), so a nearer fix may be the car already dwelling at the next stop with its boardings mixed in. The shortest segment is ~230 m.
+   - This reading is late enough that the departure's update has landed (it arrives on the first or second moving fix), and early enough not to pick up the next stop.
+   - A stretch of continuous movement is under 35 s about a third of the time, but those stretches are broken up by red lights. The rule uses stop **locations**, not pauses, so a red light shortly after departure doesn't freeze a stale count.
+5. **Filters** (date window, direction, time of day) apply to the reading's timestamp. The window is padded by 15 minutes so a traversal straddling an edge is still judged on its real last fix.
+6. **Aggregate per (direction, segment):** `n` = trips, `meanOccupancy` = `avg`, `medianOccupancy` = `percentile_cont(0.5)`. Segments with fewer than `minSamples` trips are dropped.
+
+The response gives each segment its stops in travel order and north-to-south, the polyline along the direction's path, and its ends on the canonical path for the chart. It shares the 6-hour window snapping, cache and warmer with the other endpoints.
+
+### Known limitations
+
+- **Short segments with a late update.** If a car reaches the next stop's 75 m zone before its second moving fix, the reading is the departing fix. If the departure's update was one of the ~5% that land one poll late, that reading is stale. Measured on local data (2026-11-20, ~670 trip traversals, off-peak):
+
+  | Check | Result |
+  |---|---|
+  | Traversals with no reading (no fix outside the zone) | 0.7% |
+  | Stale readings (count changed on the next fix, still moving) | 1.2% |
+  | Readings that picked up the next stop's boarding | 0.1% |
+  | Readings taken while stopped (red light, slow approach) | 7.5% |
+- **Overlapping ribbons in the loop.** The two directions' segments around the River Market loop run between different stops, so the map can't merge them. Where they share track (Riverfront to the Grand Ave junction, and near North Loop), one direction's ribbon is drawn over the other's. Select a single direction to see each one.
+
 ## Caveats
 
 ### Merged medians are not true medians
 
-When the map shows both directions, it combines the two bins for a stretch by taking an `n`-weighted average of each field. That is exact for means, but not for medians. A median depends on how all the individual values are ordered, and the two summary medians don't contain that information.
+When the map shows both directions, it combines the two spans for a stretch with an `n`-weighted mean ([spans.ts](../frontend/src/lib/spans.ts)). That is exact for means, but it would not be for medians: a median depends on how all the individual values are ordered, and two summary medians don't contain that information. For example, speeds of 2, 2, 10 and 8, 9, 10 have medians 2 and 9; merging those gives 5.5, but the true combined median is 8.5.
 
-Example, with three fixes per direction on one stretch:
-
-| | Speeds (m/s) | Mean | Median |
-|---|---|---|---|
-| Direction 0 | 2, 2, 10 | 4.67 | 2 |
-| Direction 1 | 8, 9, 10 | 9 | 9 |
-| **Combined (true)** | 2, 2, 8, 9, 10, 10 | **6.83** | **8.5** |
-| **Merged by the frontend** | | **6.83** ✓ | **5.5** ✗ |
-
-**Current impact: none.** The merged `medianMps` and `medianOccupancy` are computed in `toStretches()` but never displayed. The table shows `medianMps` per direction, straight from the API, so those values are exact. This only matters if a merged median is ever shown, for example in the map tooltip. At that point, either compute it in SQL without the direction split, or label it as approximate.
-
-### Occupancy is weighted by fixes that may have no occupancy reading
-
-`n` counts every fix in the bin, but `avg(occupancy_percentage)` ignores fixes where occupancy is null. So for occupancy, `n` can overstate how many readings the average is based on. That causes two problems:
-
-1. **Merging can give the wrong weight.** Both the map (merging directions) and the chart (merging the two loop paths) weight each bin's `meanOccupancy` by `n`. Example:
-
-   | | Fixes (`n`) | With occupancy | Mean occupancy |
-   |---|---|---|---|
-   | Direction 0 | 100 | 100 | 20% |
-   | Direction 1 | 100 | 10 | 80% |
-   | **Combined (true)** | | 110 | (100×20 + 10×80) / 110 = **25.5%** |
-   | **Merged by `n`** | | | (100×20 + 100×80) / 200 = **50%** ✗ |
-
-   Direction 1's average comes from only 10 readings but counts as if it came from 100.
-
-2. **`minSamples` doesn't protect occupancy.** In the example, direction 1 passes `minSamples` = 20 with only 10 occupancy readings, so its 80% figure is shown as though it were well supported.
-
-**Current impact: depends on how often occupancy is null, which hasn't been measured.** None, every row contains occupancy currently.
+**Current impact: none.** Only means are merged. The table shows medians per direction, straight from the API, so those values are exact. If a merged median is ever displayed, compute it in SQL without the direction split, or label it as approximate.
 
 ### Speed depends on the feed
 

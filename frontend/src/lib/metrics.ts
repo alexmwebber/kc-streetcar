@@ -1,13 +1,13 @@
-import type { SpeedBin } from "../types/analysis.js";
 import type { Theme } from "./useTheme.js";
 
-// Everything that differs between the two heatmaps lives here: the value read off
-// a bin, the class breaks, the colour ramps, the axis, the wording. The ribbon,
-// chart, legend, stat tiles and table all read from these definitions, so adding a
-// third measure later is one entry rather than a hunt through five components.
+// Everything that differs in how the two heatmaps LOOK lives here: the class
+// breaks, the colour ramps, the axis, the wording. The ribbon, chart, legend, stat
+// tiles and table all read from these definitions.
 //
-// Both measures come back in the same API response over the same rows, so
-// switching is instant and the two are genuinely comparable.
+// The values themselves come from lib/spans.ts. The two measures are aggregated
+// over different units - speed per distance bin, occupancy per stop-to-stop
+// segment, one reading per trip - and come from separate requests, both loaded up
+// front so switching is still instant.
 
 export type Metric = "speed" | "occupancy";
 
@@ -23,9 +23,16 @@ export interface MetricDef {
   label: string;
   /** Chart title. */
   title: string;
-  /** Reads the displayed value off a bin, already in display units. */
-  value: (bin: SpeedBin) => number;
   format: (value: number) => string;
+  /** What each value is averaged over, for the legend. */
+  basis: (binMeters: number) => string;
+  /** The chart's unit of resolution, for its subtitle. */
+  resolution: (binMeters: number) => string;
+  /** What `n` counts, singular and plural. */
+  sampleUnit: [string, string];
+  /** Stat tile wording for the sample total. */
+  samplesLabel: string;
+  samplesNote: string;
   /** Upper bound of the profile chart's y-axis. */
   axisMax: number;
   axisTicks: number[];
@@ -82,8 +89,12 @@ export const METRICS: Record<Metric, MetricDef> = {
     key: "speed",
     label: "Speed",
     title: "Average Speed Along Route",
-    value: (bin) => toMph(bin.meanMps),
     format: (v) => `${v.toFixed(1)} mph`,
+    basis: (binMeters) => `Averaged over ${binMeters} m stretches.`,
+    resolution: (binMeters) => `${binMeters} m bins`,
+    sampleUnit: ["sample", "samples"],
+    samplesLabel: "Samples",
+    samplesNote: "after excluding layover",
     axisMax: 32,
     axisTicks: [0, 8, 16, 24, 32],
     axisLabel: "mph",
@@ -101,20 +112,24 @@ export const METRICS: Record<Metric, MetricDef> = {
     key: "occupancy",
     label: "Occupancy",
     title: "Average occupancy along the route",
-    value: (bin) => bin.meanOccupancy,
     format: (v) => `${v.toFixed(0)}%`,
+    basis: () => "Averaged per stop-to-stop segment, counting each trip once.",
+    resolution: () => "stop-to-stop segments",
+    sampleUnit: ["trip", "trips"],
+    samplesLabel: "Trip readings",
+    samplesNote: "one per trip per segment",
     axisMax: 100,
     axisTicks: [0, 25, 50, 75, 100],
     axisLabel: "% full",
-    // Also fixed. Bin averages run ~7-70% all-day but reach 95% at PM peak, so
-    // round 20-point steps stay readable and still exercise the whole scale. The
-    // top class is open-ended, which also absorbs the readings over 100%.
+    // Also fixed. Averages run ~7-70% all-day but reach 95% at PM peak, so round
+    // 20-point steps stay readable and still exercise the whole scale. The top
+    // class is open-ended, which also absorbs the readings over 100%.
     breaks: [20, 40, 60, 80],
     classLabels: ["under 20%", "20-40%", "40-60%", "60-80%", "80%+"],
-    lowLabel: "Emptiest stretch",
-    highLabel: "Fullest stretch",
+    lowLabel: "Emptiest segment",
+    highLabel: "Fullest segment",
     note:
-      "Percentage of seats occupied, so it can exceed 100% when riders are standing. Stops over two minutes are excluded as layover, so this is the load while in service.",
+      "Percentage of seats occupied, so it can exceed 100% when riders are standing. Each trip's load is read just before it reaches the next stop, since the feed reports new counts as the car pulls away.",
   },
 };
 

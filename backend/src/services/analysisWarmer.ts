@@ -1,10 +1,13 @@
 import {
   cacheKeyFor,
+  defaultOccupancyRequest,
   defaultProfileRequest,
   defaultRunTimeRequest,
+  getOccupancyPayload,
   getProfilePayload,
   getRunTimePayload,
   normalizeRequest,
+  occupancyCacheKeyFor,
   runTimeCacheKeyFor,
 } from "./analysisService.js";
 import { getCached } from "./analysisCache.js";
@@ -19,6 +22,7 @@ async function warm(reason: string): Promise<void> {
   try {
     await getProfilePayload(defaultProfileRequest());
     await getRunTimePayload(defaultRunTimeRequest());
+    await getOccupancyPayload(defaultOccupancyRequest());
     console.log(`[warmer] default view ready (${reason}) in ${Date.now() - started}ms`);
   } catch (err) {
     // Non-fatal: the next visitor pays for the query instead.
@@ -31,7 +35,8 @@ async function warm(reason: string): Promise<void> {
 export async function warmAnalysisIfDue(): Promise<void> {
   const profileKey = cacheKeyFor(normalizeRequest(defaultProfileRequest()));
   const runTimeKey = runTimeCacheKeyFor(normalizeRequest(defaultRunTimeRequest()));
-  if (getCached(profileKey) && getCached(runTimeKey)) return;
+  const occupancyKey = occupancyCacheKeyFor(normalizeRequest(defaultOccupancyRequest()));
+  if (getCached(profileKey) && getCached(runTimeKey) && getCached(occupancyKey)) return;
   await warm("after flush");
 }
 
