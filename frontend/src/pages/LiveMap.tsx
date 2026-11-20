@@ -1,11 +1,12 @@
-import type { Map as LeafletMap } from "leaflet";
 import { useEffect, useRef, useState } from "react";
 import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer } from "react-leaflet";
 import { fetchLivePositions, fetchStopPredictions } from "../api/vehicles.js";
 import type { StopPrediction } from "../types/prediction.js";
 import type { VehiclePosition } from "../types/vehicle.js";
+import { AutoPopupController, autoOpenedLayers, usePopupRegistry, type PopupLayer } from "../components/liveMap/AutoPopups.js";
 import { bearingToCompass, createVehicleIcon } from "../components/liveMap/VehicleMarker.js";
 import PollProgress from "../components/liveMap/PollProgress.js";
+import RouteViewport from "../components/liveMap/RouteViewport.js";
 import UserLocationMarker from "../components/liveMap/UserLocationMarker.js";
 import { nearestPointOnRoute } from "../lib/routeMatch.js";
 import { formatEta, nextArrivals, type StopArrival } from "../lib/stopArrivals.js";
@@ -55,18 +56,28 @@ function StopInfo({ name, arrivals }: { name: string; arrivals: StopArrival[] })
 // One popup for both hover and click: hovering opens it as a preview; clicking
 // "pins" it so it stays open after the mouse leaves, until it's closed (via
 // its own × button or by clicking elsewhere on the map, which resets the pin).
-function StopMarker({ stop, arrivals }: { stop: { name: string; lat: number; lon: number }; arrivals: StopArrival[] }) {
+// A popup opened by zooming in (see AutoPopups) also stays open on mouseout.
+function StopMarker({
+  stop,
+  arrivals,
+  markerRef,
+}: {
+  stop: { name: string; lat: number; lon: number };
+  arrivals: StopArrival[];
+  markerRef: (layer: PopupLayer | null) => void;
+}) {
   const pinnedRef = useRef(false);
 
   return (
     <CircleMarker
+      ref={markerRef}
       center={[stop.lat, stop.lon]}
       radius={6}
       pathOptions={{ color: ROUTE_COLOR, weight: 3, fillColor: "#ffffff", fillOpacity: 1 }}
       eventHandlers={{
         mouseover: (e) => e.target.openPopup(),
         mouseout: (e) => {
-          if (!pinnedRef.current) e.target.closePopup();
+          if (!pinnedRef.current && !autoOpenedLayers.has(e.target)) e.target.closePopup();
         },
         click: (e) => {
           pinnedRef.current = true;
@@ -100,23 +111,9 @@ export default function LiveMap({ theme }: LiveMapProps) {
   const [pollCycle, setPollCycle] = useState(0);
   const animatedVehicles = useAnimatedVehicles(vehicles);
   const location = useGeolocation();
-  const mapRef = useRef<LeafletMap | null>(null);
-  const hasCenteredRef = useRef(false);
-
-  // The map mounts inside a flex column whose height resolves after layout, so
-  // Leaflet can measure zero on the first paint. Re-measure once the browser has
-  // settled. Also covers the remount when navigating back from /analysis.
-  useEffect(() => {
-    const id = requestAnimationFrame(() => mapRef.current?.invalidateSize());
-    return () => cancelAnimationFrame(id);
-  }, []);
-
-  useEffect(() => {
-    if (location && mapRef.current && !hasCenteredRef.current) {
-      mapRef.current.flyTo([location.lat, location.lon], 17);
-      hasCenteredRef.current = true;
-    }
-  }, [location]);
+  // Sizing, zoom/pan limits and centering on the user's location live in
+  // RouteViewport; popup-on-zoom lives in AutoPopupController.
+  const { layers: popupLayers, refFor } = usePopupRegistry();
 
   useEffect(() => {
     let cancelled = false;
@@ -153,12 +150,12 @@ export default function LiveMap({ theme }: LiveMapProps) {
   return (
     <div style={{ position: "relative", height: "100%", width: "100%" }}>
       <PollProgress intervalMs={POLL_INTERVAL_MS} cycle={pollCycle} color={ROUTE_COLOR} />
-      <MapContainer
-        ref={mapRef}
-        bounds={ROUTE_BOUNDS}
-        boundsOptions={{ padding: [24, 24] }}
-        style={{ height: "100%", width: "100%" }}
-      >
+      {/* `bounds` is only the initial view; RouteViewport refits once the container
+          has a real size. Viscosity 1 makes the pan limit a hard wall. */}
+      <MapContainer bounds={ROUTE_BOUNDS} maxBoundsViscosity={1} style={{ height: "100%", width: "100%" }}>
+        <RouteViewport routeBounds={ROUTE_BOUNDS} location={location} />
+        <AutoPopupController layers={popupLayers} refreshKey={pollCycle} />
+
         {/* Esri Canvas basemap: muted backdrop (base) + street/place labels (reference),
             light or dark per the theme toggle. maxNativeZoom caps real tile requests at
             z16 (Esri's cache limit) while maxZoom lets the map keep zooming. */}
@@ -181,11 +178,21 @@ export default function LiveMap({ theme }: LiveMapProps) {
         ))}
 
         {ROUTE_STOPS.map((stop) => (
-          <StopMarker key={stop.name} stop={stop} arrivals={nextArrivals(stop.stopIds, predictions, new Date())} />
+          <StopMarker
+            key={stop.name}
+            stop={stop}
+            arrivals={nextArrivals(stop.stopIds, predictions, new Date())}
+            markerRef={refFor(`stop:${stop.name}`)}
+          />
         ))}
 
         {animatedVehicles.map(({ vehicle: v, lat, lon, bearing }) => (
-          <Marker key={v.vehicle_id} position={[lat, lon]} icon={createVehicleIcon(bearing)}>
+          <Marker
+            key={v.vehicle_id}
+            ref={refFor(`vehicle:${v.vehicle_id}`)}
+            position={[lat, lon]}
+            icon={createVehicleIcon(bearing)}
+          >
             <Popup>
               <div>
                 <strong>{v.vehicle_label ?? v.vehicle_id}</strong>
