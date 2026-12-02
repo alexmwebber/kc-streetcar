@@ -1,0 +1,22 @@
+-- Storage: the Neon Free plan caps database size, and these two indexes were
+-- ~20% of it (~61 of ~300 bytes per row) without serving any query the site runs.
+--
+--   idx_vehicle_positions_feed_timestamp  redundant - idx_vehicle_positions_speed_analysis
+--                                         (002) has the same leading column, so every
+--                                         feed_timestamp range scan can use that instead.
+--   idx_vehicle_positions_vehicle_time    only served getPositionHistory
+--                                         (GET /api/vehicles/:id/history), which the
+--                                         frontend never calls. That query still works;
+--                                         it range-scans the speed_analysis index on
+--                                         feed_timestamp and filters vehicle_id from its
+--                                         INCLUDE list.
+--
+-- Both were also removed from 001_init.sql - migrate.ts re-runs every file, so
+-- leaving them there would recreate them on each run only for this file to drop
+-- them again. These DROPs stay so databases created before that edit converge.
+--
+-- Not CONCURRENTLY for the same reason as 002 (migrate.ts runs each file as one
+-- implicit transaction). DROP INDEX takes a brief exclusive lock; the poller only
+-- writes once per flush interval, so there's nothing to block.
+DROP INDEX IF EXISTS idx_vehicle_positions_feed_timestamp;
+DROP INDEX IF EXISTS idx_vehicle_positions_vehicle_time;
