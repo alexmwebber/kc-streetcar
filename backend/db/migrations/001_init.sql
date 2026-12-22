@@ -16,8 +16,6 @@ CREATE TABLE IF NOT EXISTS vehicle_positions (
     recorded_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_vehicle_positions_vehicle_time
-    ON vehicle_positions (vehicle_id, feed_timestamp);
-
-CREATE INDEX IF NOT EXISTS idx_vehicle_positions_feed_timestamp
-    ON vehicle_positions (feed_timestamp);
+-- The original (vehicle_id, feed_timestamp) and (feed_timestamp) indexes were
+-- dropped in 003 to save storage; time-range queries use
+-- idx_vehicle_positions_speed_analysis from 002.
