@@ -32,13 +32,13 @@ Most of the hard software is already done: the backend snaps every GPS fix to th
 - **Route geometry.** `backend/src/data/streetcarRoute.json` holds two polylines (391 and 392 vertices, each about 9,890 m) and 20 stops, Riverfront to UMKC. The bounding box is about 9,040 m north–south by 1,295 m east–west.
 - **One-way loop.** The two polylines are identical except in the River Market loop, where they split by up to about 178 m (chainage roughly 1,264–1,757 m). The board draws that stretch as two separate single tracks.
 - **Chainage.** `locateOnRoute()` in `backend/src/lib/routeGeometry.ts` returns `pathIdx`, `distAlongM` (metres from the north end) and `offsetM` for any lat/lon. The new endpoint calls it directly.
-- **Direction.** `direction_id` 0 means toward Riverfront and 1 means toward UMKC (`frontend/src/lib/tripDirection.ts`). The board colours trains by this value.
+- **Direction.** `direction_id` 0 means toward Riverfront and 1 means toward UMKC (`frontend/src/lib/tripDirection.ts`). The board uses this value to pick which row a train lights; both directions share one colour.
 - **Live data without the database.** `/api/vehicles/live` serves from the in-memory buffer in `positionBuffer.ts`, so board polling never wakes Neon.
 - **Off-route threshold.** The frontend stops snapping beyond 120 m (`MAX_SNAP_METERS`). The board uses the same cut-off.
 
 One hard constraint comes from the README: Swiftly allows 180 requests per 15 minutes, and production already uses 120. **The board must only ever call your backend, never Swiftly.**
 
-The frontend’s heading logic in `useAnimatedVehicles.ts` matters less here. On the board, direction is shown by which row of LEDs lights and its colour, so `direction_id` is enough. Vehicles with no `direction_id` (deadheads) are drawn dim white, on the row their feed bearing points along.
+The frontend’s heading logic in `useAnimatedVehicles.ts` matters less here. On the board, direction is shown by which row of LEDs lights, not by colour, so `direction_id` is enough. Vehicles with no `direction_id` (deadheads) are drawn dim white, on the row their feed bearing points along.
 
 ## Board design targets
 
@@ -104,7 +104,7 @@ The implementation is a new router file of about 40 lines:
 - Drop vehicles with `offM` over 120 m, matching the frontend’s snap limit.
 - Send `dir: null` for vehicles with no `direction_id`, plus a `bearing` field, so the board can still place deadheads.
 - `ageS` is seconds since `feed_timestamp`. The board fades vehicles older than 120 s and drops them after 300 s, matching the buffer’s 5-minute eviction.
-- `routeHash` is the first 8 hex characters of a SHA-256 of `streetcarRoute.json`. The firmware’s generated LED table carries the same hash, so a route change is caught instead of silently misplacing trains. It plays the same role as your `npm run check:geometry`.
+- `routeHash` is the first 8 hex characters of a SHA-256 of `streetcarRoute.json`, taken after converting CRLF line endings to LF. Git checks the file out as CRLF on Windows and LF on Linux, so hashing the raw bytes would never match; the generator must do the same. The firmware’s generated LED table carries the same hash, so a route change is caught instead of silently misplacing trains. It plays the same role as your `npm run check:geometry`.
 - Set `Cache-Control: max-age=5` and keep the response small: about 100 bytes per vehicle.
 
 Why distance rather than LED numbers: the server stays unaware of any board, and the board can move trains smoothly between polls using `speedMps`. The LED layout lives only in the generator’s output.
@@ -220,7 +220,9 @@ The firmware polls `/api/board/v1` every 10 seconds, moves each train along its 
 
 1. **Fetch** every 10 s over HTTPS. Your backend refreshes every 15 s, so 10 s catches each update within a few seconds.
 2. **Check** that `routeHash` matches the one in `led_map.h`. On a mismatch, show the error pattern rather than wrong positions.
-3. **Move trains between polls.** Each train’s displayed position starts at the last `distM` and advances by `speedMps` × elapsed time, capped at 150 m past the last fix. When a new fix arrives, ease toward it over about 1 s instead of jumping. This is a much simpler version of `useAnimatedVehicles.ts`.
+3. **Move trains between polls.** Each train’s displayed position starts at the last `distM` and advances by `speedMps` × (`ageS` + time since the response arrived), so it doesn’t lag by the age of the fix. The advance is capped at 150 m past the last fix. When a new fix arrives, ease toward it over about 1 s instead of jumping. This is a much simpler version of `useAnimatedVehicles.ts`.
+   - **Hold suspect fixes.** Now and then a single GPS fix jumps 150 m or more and then returns. If a new fix is more than about 75 m backward against `dir`, hold the train where it is until a second, different fix confirms the move. The board polls faster than the feed updates, so the same fix arriving twice doesn’t count as confirmation. Tune the threshold, and any rule for forward jumps, in replay mode.
+   - **Trust `dir`, not `bearing`.** Over three days of history (Dec 20–23, 2026), `direction_id` was wrong for 0.11% of fixes under way, nearly all beside a terminus. The feed’s bearing was wrong for 2.6%.
 4. **Map** each position to an LED: pick the chain from `dir` (and from `path` inside the River Market loop), then binary-search that chain’s chainage table.
 5. **Draw:**
    - Each train’s head LED at full colour.
@@ -338,7 +340,8 @@ The assembled v1 order is most of the cost, and shipping plus US import charges 
 
 - KiCad isn’t installed yet. Install it before M2, and choose 9 or 10 then: the placement script and SKiDL export target one of them.
 - Orientation is settled: north-up portrait, 440 mm tall.
-- Fit the 20 stop LEDs now? They cost about $2 per board and avoid a respin when you add arrival animations in Phase 2.
+- **Leaning toward even spacing, with no separate stop LEDs.** Every LED in a row sits at the same pitch, and each stop is the nearest regular LED, shown brighter or in a slightly different colour. This drops the 20 extra LEDs and the third chain. It also avoids a conflict: a stop LED midway between rows 6 mm apart can’t keep the 4.0 mm minimum spacing. The trade-off is that a stop’s light can sit up to 2.5 mm from its true position. Decide from the M2 mockup, before ordering the coupon, then update the layout sections here and in `design-constraints.md`.
+- If separate stop LEDs stay, fit all 20 now? They cost about $2 per board and avoid a respin when you add arrival animations in Phase 2.
 - Purple to match the streetcars, or black? Decided by the coupon.
 - Where will it hang, and is there an outlet within reach of a USB-C cable?
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 // Linear referencing ("chainage") against the known streetcar alignment: given a
@@ -18,10 +19,20 @@ type LatLng = [number, number];
 // out of the TS module graph - tsc doesn't emit it, so the Dockerfile copies
 // src/data alongside the compiled output (see the COPY next to db/migrations).
 const routeUrl = new URL("../data/streetcarRoute.json", import.meta.url);
-const { paths, stops } = JSON.parse(readFileSync(routeUrl, "utf8")) as {
+const routeJson = readFileSync(routeUrl, "utf8");
+const { paths, stops } = JSON.parse(routeJson) as {
   paths: LatLng[][];
   stops: { name: string; lat: number; lon: number; stopIds: string[] }[];
 };
+
+/**
+ * Identifies this version of the route geometry. The LED board compiles the same
+ * hash into its LED table and refuses to place trains when the two differ.
+ *
+ * Line endings are normalised first: git checks the file out as CRLF on Windows and
+ * LF in the Linux Docker build, which would otherwise give two hashes for one route.
+ */
+export const ROUTE_HASH = createHash("sha256").update(routeJson.replaceAll("\r\n", "\n")).digest("hex").slice(0, 8);
 
 const DEG2RAD = Math.PI / 180;
 
