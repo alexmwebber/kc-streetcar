@@ -147,6 +147,8 @@ A green run is not proof of a good backup - check that the artifact's size is re
 
 Storage is GitHub Actions artifacts for now, chosen for zero additional accounts or credentials given the small data volume. Cloudflare R2 (S3-compatible, already have the account) is the natural upgrade if that stops being true.
 
+These backups only cover what is still in Neon. Positions older than about 90 days are moved to Cloudflare R2 by a separate workflow; see [data-archive.md](data-archive.md).
+
 ## Cost
 
 Consumption-based, no fixed server cost:

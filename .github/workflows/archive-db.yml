@@ -1,0 +1,46 @@
+name: Archive Old Positions
+
+on:
+  schedule:
+    # Weekly, Sundays at 11:00 UTC: after the backup, and the day the next
+    # Monday-to-Sunday week passes 90 days old.
+    - cron: "0 11 * * 0"
+  workflow_dispatch:
+    inputs:
+      delete:
+        description: "Delete rows from Neon once their archive is verified"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: archive-db
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        working-directory: archive
+        run: npm ci
+
+      # Scheduled runs only delete once the ARCHIVE_DELETE_ENABLED repository
+      # variable is "true". Manual runs use the checkbox instead.
+      - name: Archive
+        working-directory: archive
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DIRECT_DATABASE_URL }}
+          ARCHIVE_URL: r2://${{ vars.R2_BUCKET }}/vehicle_positions
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          DELETE_FLAG: ${{ (inputs.delete || (github.event_name == 'schedule' && vars.ARCHIVE_DELETE_ENABLED == 'true')) && '--delete' || '' }}
+        run: node archive.mjs $DELETE_FLAG

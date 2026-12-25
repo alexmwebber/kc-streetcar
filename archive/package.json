@@ -1,0 +1,13 @@
+{
+  "name": "kc-streetcar-archive",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "archive": "node archive.mjs"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "^2.0.1-r.2",
+    "pg": "^8.23.1"
+  }
+}

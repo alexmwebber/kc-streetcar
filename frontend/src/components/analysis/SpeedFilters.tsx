@@ -5,18 +5,19 @@ import { DIRECTION_LABELS, TOWARD_RIVERFRONT, TOWARD_UMKC } from "../../lib/trip
 // existing chrome tokens - these are UI, not chart marks.
 
 export interface FilterState {
-  days: number | null; // null = all available history
+  days: number;
   todFrom: string | null;
   todTo: string | null;
   direction: number | null;
   binMeters: number;
 }
 
-const DAY_PRESETS: { label: string; days: number | null }[] = [
+// 90 days is the ceiling because the database only keeps about that much; older weeks
+// are archived and deleted (see docs/data-archive.md).
+const DAY_PRESETS: { label: string; days: number }[] = [
   { label: "7 days", days: 7 },
   { label: "30 days", days: 30 },
   { label: "90 days", days: 90 },
-  { label: "All", days: null },
 ];
 
 // Presets before a custom range - nobody reaches for a time picker to say

@@ -65,8 +65,7 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
     setLoading(true);
 
     const to = new Date();
-    // `days: null` means "all of it"; the API caps the span at 400 days.
-    const from = filters.days === null ? new Date(to.getTime() - 399 * DAY_MS) : new Date(to.getTime() - filters.days * DAY_MS);
+    const from = new Date(to.getTime() - filters.days * DAY_MS);
 
     fetchSpeedProfile(
       { from, to, binMeters: filters.binMeters, direction: filters.direction, todFrom: filters.todFrom, todTo: filters.todTo },
@@ -93,7 +92,7 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
   useEffect(() => {
     const controller = new AbortController();
     const to = new Date();
-    const from = days === null ? new Date(to.getTime() - 399 * DAY_MS) : new Date(to.getTime() - days * DAY_MS);
+    const from = new Date(to.getTime() - days * DAY_MS);
 
     fetchRunTimes({ from, to, direction, todFrom, todTo }, controller.signal)
       .then(setRunTimes)
@@ -111,7 +110,7 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
   useEffect(() => {
     const controller = new AbortController();
     const to = new Date();
-    const from = days === null ? new Date(to.getTime() - 399 * DAY_MS) : new Date(to.getTime() - days * DAY_MS);
+    const from = new Date(to.getTime() - days * DAY_MS);
 
     fetchOccupancy({ from, to, direction, todFrom, todTo }, controller.signal)
       .then((next) => {
@@ -171,7 +170,7 @@ export default function SpeedAnalysis({ theme }: SpeedAnalysisProps) {
           {coverage?.firstSample && (
             <>
               {" "}
-              Collected since {new Date(coverage.firstSample).toLocaleDateString()}.
+              Going back to {new Date(coverage.firstSample).toLocaleDateString()}.
             </>
           )}
         </p>
