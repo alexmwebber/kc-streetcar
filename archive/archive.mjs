@@ -107,7 +107,11 @@ async function archiveWeek(duck, duckRow, archiveUrl, start, end) {
   const expected = await duckRow("SELECT count(*)::VARCHAR AS n, sum(id)::VARCHAR AS id_sum FROM week");
   if (expected.n === "0") return null;
 
-  const existing = await duckRow(`SELECT count(*)::INTEGER AS n FROM glob(${lit(file)})`);
+  // The wildcard matters: for a remote path without one, DuckDB's glob() returns the path
+  // itself without checking that the object exists.
+  const existing = await duckRow(
+    `SELECT count(*)::INTEGER AS n FROM glob(${lit(`${archiveUrl}/*.parquet`)}) WHERE file LIKE ${lit(`%/${name}.parquet`)}`,
+  );
   if (existing.n === 0) {
     await duck.run(
       `COPY (SELECT * FROM week ORDER BY feed_timestamp, id) TO ${lit(file)} (FORMAT parquet, COMPRESSION zstd)`,
